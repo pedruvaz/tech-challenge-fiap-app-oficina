@@ -38,7 +38,9 @@ Esta pasta concentra toda a documentação técnica e de negócio do projeto. Ca
 | 13 | [CI/CD com Kubernetes](./13-cicd-kubernetes.md) | Pipeline de entrega contínua no cluster |
 | 14 | [Contrato da Fase 3](./14-fase3-contrato.md) | Fronteira entre os quatro repositórios: outputs, segredo compartilhado e configuração obrigatória |
 | 15 | [RFCs](./15-rfcs/) | Decisões técnicas: escolha da nuvem, banco gerenciado e estratégia de autenticação |
-| 16 | [ADRs](./16-adrs/) | Decisões arquiteturais: quatro repositórios, comunicação entre eles e escalabilidade com HPA |
+| 16 | [ADRs](./16-adrs/) | Decisões arquiteturais: quatro repositórios, comunicação entre eles e escalabilidade com HPA e, na Fase 4, a saga orquestrada |
+| 17 | [Contrato de mensagens da Fase 4](./17-fase4-contrato-mensagens.md) | Filas, comandos, respostas, compensações e prazos da saga entre OS Service, Billing e Execução |
+| 18 | [Mudanças no OS Service](./18-fase4-mudancas-os-service.md) | O que muda no OS Service para seguir a orquestração com SQS |
 
 > Os documentos 12 e 13 são anteriores à quebra em quatro repositórios e
 > divergem do código vigente em pontos concretos (citam `infra/terraform`
