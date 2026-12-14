@@ -1,6 +1,6 @@
 # Contrato de mensagens da saga (Fase 4)
 
-> **Rascunho para revisão (KAN-84), 2026-12-12.** Decisão de arquitetura em [ADR-004](./16-adrs/adr-004-saga-orquestrada.md). Onde o rascunho escolheu algo que o grupo ainda não decidiu, o texto marca **[a confirmar]**. A seção 12 lista o que muda no código que já existe; a 13, o que o grupo precisa decidir.
+> **Rascunho para revisão (KAN-84), 2026-12-12, revisado em 2026-12-14 para aproveitar o código que já existe.** Decisão de arquitetura em [ADR-004](./16-adrs/adr-004-saga-orquestrada.md). Onde o rascunho escolheu algo que o grupo ainda não decidiu, o texto marca **[a confirmar]**. A seção 12 lista o que muda no código que já existe; a 13, o que o grupo precisa decidir.
 
 Este documento é a fronteira entre OS Service, Billing e Execução. Mudar um nome de fila, um tipo de mensagem ou um campo obrigatório listado aqui é *breaking change*: exige versão nova da mensagem (seção 2.4) e atualização deste arquivo no mesmo PR.
 
@@ -69,17 +69,24 @@ O do `service-template` (`src/messaging/message-envelope.ts`), sem mudança:
 
 ## 4. Dono de cada dado
 
+Este contrato aproveita o que cada serviço já implementou: os itens da OS e o catálogo ficam como o OS Service já faz (com o monolito), e o estoque fica com a Execução, que já reserva e libera peças.
+
 | Dado | Dono (único que grava) | Viaja em mensagem? |
 | ---- | ---------------------- | ------------------ |
-| Cliente (nome, e-mail, CPF), veículo, usuário | OS Service | Nome e e-mail em `billing.gerar-orcamento`; placa e modelo em `execucao.diagnosticar`. CPF nunca. |
-| OS, status, histórico de status | OS Service | Só `osId` |
+| Usuários, login (JWT), clientes, veículos | Monolito (`app-oficina`) | Não; o OS Service guarda uma cópia (nome, documento, placa) ao abrir a OS |
+| Catálogo de serviços, peças e insumos, com preço | Monolito (`app-oficina`) | Não; o OS Service copia nome e preço para o item da OS |
+| OS, itens (serviços, peças e insumos lançados pelo mecânico), status, histórico | OS Service | Itens e preços em `billing.gerar-orcamento`; peças e insumos em `execucao.executar` e `execucao.liberar-pecas` |
 | Saga e transições | OS Service | Não |
-| Catálogo de serviços, peças e insumos, preços, estoque | Execução | Preço vigente copiado no diagnóstico |
-| Diagnóstico, reservas, fila de execução | Execução | Itens e preços em `execucao.diagnostico-concluido` |
+| Estoque de peças e insumos, reservas | Execução | Só o que falta, em `execucao.reserva-falhou` |
+| Diagnóstico (andamento), fila de execução | Execução | Status nas respostas |
 | Orçamento (itens e preços congelados), token de aprovação | Billing | Total e itens nas respostas |
 | Pagamento, estorno, IDs do Mercado Pago | Billing | Link e IDs nas respostas |
 
-Regra: um serviço guarda cópia de dado alheio só como fotografia (ex.: o preço no orçamento), nunca como fonte da verdade, e nunca consulta o banco de outro.
+Regras:
+
+- Um serviço guarda cópia de dado alheio só como fotografia (o preço no item da OS, o item no orçamento), nunca como fonte da verdade, e nunca consulta o banco de outro. O OS Service consulta o monolito por HTTP, com circuit breaker, como já faz.
+- O estoque do monolito deixa de ser usado: quem reserva e libera é a Execução, com os mesmos IDs de catálogo do monolito (em `string`).
+- O monolito continua no ar como um quarto componente (cadastros e login). O enunciado pede no mínimo 3 microsserviços, então isso é permitido, mas precisa estar explicado no PDF.
 
 ## 5. Passos da saga
 
@@ -87,12 +94,13 @@ Regra: um serviço guarda cópia de dado alheio só como fotografia (ex.: o pre�
 
 | # | Gatilho | Orquestrador envia | Resposta esperada | Status da OS depois |
 | - | ------- | ------------------ | ----------------- | ------------------- |
-| 1 | `POST /ordens-servico` | `execucao.diagnosticar` | `execucao.diagnostico-concluido` (quando o mecânico registra) | `recebida` → `em_diagnostico` |
-| 2 | `execucao.diagnostico-concluido` | `billing.gerar-orcamento` | `billing.orcamento-gerado` | `aguardando_aprovacao` (inicia o prazo de aprovação) |
-| 3 | `billing.orcamento-aprovado` (cliente, por e-mail) | `billing.cobrar` | `billing.cobranca-criada` | `aguardando_pagamento` (novo; inicia o prazo de pagamento) |
-| 4 | `billing.pagamento-confirmado` (webhook do MP) | `execucao.executar` | `execucao.pecas-reservadas` | `em_execucao` |
-| 5 | `execucao.reparo-iniciado` (mecânico) | — | — | `em_execucao` (**pivô**: daqui em diante, sem compensação) |
-| 6 | `execucao.finalizada` (mecânico) | — | — | `finalizada`; saga `CONCLUIDA` |
+| 1 | `POST /ordens-servico` | `execucao.diagnosticar` | `execucao.diagnostico-iniciado` | `recebida` → `em_diagnostico` |
+| 2 | mecânico lança serviços, peças e insumos na OS (HTTP no OS Service) e conclui o diagnóstico na Execução (HTTP) | — | `execucao.diagnostico-concluido` | `aguardando_aprovacao` (itens travados) |
+| 3 | `execucao.diagnostico-concluido` | `billing.gerar-orcamento` (itens da OS) | `billing.orcamento-gerado` | `aguardando_aprovacao` (inicia o prazo de aprovação) |
+| 4 | `billing.orcamento-aprovado` (cliente, por e-mail) | `billing.cobrar` | `billing.cobranca-criada` | `aguardando_pagamento` (novo; inicia o prazo de pagamento) |
+| 5 | `billing.pagamento-confirmado` (webhook do MP) | `execucao.executar` (peças e insumos da OS) | `execucao.pecas-reservadas` | `em_execucao` |
+| 6 | `execucao.reparo-iniciado` (mecânico) | — | — | `em_execucao` (**pivô**: daqui em diante, sem compensação) |
+| 7 | `execucao.finalizada` (mecânico) | — | — | `finalizada`; saga `CONCLUIDA` |
 
 A entrega do veículo (`finalizada` → `entregue`) continua sendo HTTP no OS Service, fora da saga.
 
@@ -104,7 +112,8 @@ sequenceDiagram
   participant B as Billing
   participant MP as Mercado Pago
   OS->>EX: execucao.diagnosticar
-  Note over EX: mecânico registra o diagnóstico (HTTP)
+  EX-->>OS: execucao.diagnostico-iniciado
+  Note over OS,EX: mecânico lança os itens na OS e conclui o diagnóstico na Execução (HTTP)
   EX-->>OS: execucao.diagnostico-concluido
   OS->>B: billing.gerar-orcamento
   B-->>OS: billing.orcamento-gerado
@@ -155,22 +164,23 @@ Adota a proposta do Billing (`docs/contrato-mensagens.md`, `src/contracts/mensag
 | `billing.pagamento-estornado` | `{ pagamentoId: string \| null, osId, valorEstornadoCentavos, mercadoPagoRefundId: string \| null }` | comando |
 | `billing.estorno-falhou` | `{ osId: string \| null, motivo }` | comando (só payload inválido) |
 
-O orquestrador monta `itens` a partir do diagnóstico: cada serviço vira `tipo: 'SERVICO'` com `referenciaId = servicoId`, cada peça vira `tipo: 'PECA'` com `referenciaId = pecaId`.
+O orquestrador monta `itens` a partir dos itens da OS: `SERVICE` vira `tipo: 'SERVICO'`; `PART` e `SUPPLY` (insumo) viram `tipo: 'PECA'` [a confirmar]; `referenciaId` é o ID de catálogo do monolito em `string`; `precoUnitarioCentavos` vem de `Money.cents`. O e-mail do cliente vem do monolito (ver 12, M1).
 
 ### 6.2 Execução
 
-Proposta deste rascunho, partindo do que já existe na branch `feat/registro-diagnostico`. As diferenças estão na seção 12.
+Parte do que já existe na branch `feat/registro-diagnostico` da Execução. As diferenças estão na seção 12.
 
 | Comando | Payload | Respostas |
 | ------- | ------- | --------- |
-| `execucao.diagnosticar` | `{ osId, veiculo: { placa, marca, modelo, ano }, descricaoProblema }` | `execucao.diagnostico-concluido` (quando o mecânico registra), `execucao.diagnostico-falhou` |
-| `execucao.executar` | `{ osId, diagnosticoId }` | `execucao.pecas-reservadas`, `execucao.reserva-falhou` |
-| `execucao.liberar-pecas` (compensação) | `{ osId, motivo? }` | `execucao.pecas-liberadas` |
+| `execucao.diagnosticar` | `{ osId, mecanicoId, veiculo: { placa, marca, modelo } }` | `execucao.diagnostico-iniciado`, `execucao.diagnostico-falhou` |
+| `execucao.executar` | `{ osId, mecanicoId, pecas: [{ pecaId, quantidade }] }` | `execucao.pecas-reservadas`, `execucao.reserva-falhou` |
+| `execucao.liberar-pecas` (compensação) | `{ osId, pecas: [{ pecaId, quantidade }] }` | `execucao.pecas-liberadas` |
 | `execucao.cancelar-diagnostico` (compensação) | `{ osId, motivo? }` | `execucao.diagnostico-cancelado` |
 
 | Resposta | Payload | Origem |
 | -------- | ------- | ------ |
-| `execucao.diagnostico-concluido` | `{ osId, diagnosticoId, servicos: [{ servicoId, descricao, quantidade, precoUnitarioCentavos }], pecas: [{ pecaId, descricao, quantidade, precoUnitarioCentavos }] }` | HTTP (mecânico) |
+| `execucao.diagnostico-iniciado` | `{ osId, diagnosticoId }` | comando |
+| `execucao.diagnostico-concluido` | `{ osId, diagnosticoId }` | HTTP (mecânico) |
 | `execucao.diagnostico-falhou` | `{ osId: string \| null, motivo }` | comando (payload inválido) |
 | `execucao.diagnostico-cancelado` | `{ osId, diagnosticoId: string \| null }` | comando |
 | `execucao.pecas-reservadas` | `{ osId, execucaoId }` | comando |
@@ -179,7 +189,7 @@ Proposta deste rascunho, partindo do que já existe na branch `feat/registro-dia
 | `execucao.reparo-iniciado` | `{ osId, execucaoId, mecanicoId }` | HTTP (mecânico) |
 | `execucao.finalizada` | `{ osId, execucaoId }` | HTTP (mecânico) |
 
-- `execucao.executar` não leva a lista de peças: a Execução já a tem no próprio diagnóstico (dono do dado, seção 4).
+- `pecas` em `executar` e `liberar-pecas` inclui peças e insumos da OS; `pecaId` é o ID de catálogo do monolito em `string`. Serviços não entram, porque não têm estoque.
 - Reserva é tudo ou nada: se falta qualquer peça, a Execução desfaz as reservas parciais antes de responder `reserva-falhou` (já é o que o código faz).
 - `liberar-pecas` e `cancelar-diagnostico` sem nada a desfazer respondem sucesso com o ID `null`.
 
@@ -232,13 +242,14 @@ O prazo de aprovação precisa ser menor que a validade do token do e-mail do Bi
 
 ## 11. Rotas no API Gateway
 
-Prefixos usados no KAN-90 (um ALB com roteamento por caminho atrás do API Gateway):
+Um ALB com roteamento por caminho atrás do API Gateway (KAN-90). Com o monolito no ar, os cadastros e o catálogo continuam nele:
 
-| Serviço | Prefixos |
+| Destino | Prefixos |
 | ------- | -------- |
-| OS Service | `/ordens-servico`, `/clientes`, `/veiculos`, `/usuarios`, `/auth/login`, consulta pública |
+| Monolito (`app-oficina`) | `/auth/login`, `/usuarios`, `/clientes`, `/veiculos`, `/servicos`, `/pecas`, `/insumos` |
+| OS Service | `/ordens-servico` e a consulta pública |
 | Billing | `/orcamentos` (inclui `/orcamentos/aprovacao/*`, o link do e-mail), `/pagamentos` |
-| Execução | `/execucao`, `/pecas`, `/insumos`, `/servicos` |
+| Execução | `/execucao` |
 | Público, sem authorizer | `POST /pagamentos/webhook` (Mercado Pago; a assinatura é validada no Billing) e `OPTIONS /{proxy+}` |
 
 Hoje o Billing expõe `/aprovacao/*` e `POST /webhooks/mercado-pago`. Ver 12, B1.
@@ -255,31 +266,33 @@ Hoje o Billing expõe `/aprovacao/*` e `POST /webhooks/mercado-pago`. Ver 12, B1
 ### Execução (papel C)
 
 - **E1.** Nomes: `diagnostico.concluido` → `execucao.diagnostico-concluido`; `execucao.falhaPecas` → `execucao.reserva-falhou`; `execucao.liberarPecas` → `execucao.liberar-pecas`; `execucao.pecasLiberadas` → `execucao.pecas-liberadas`.
-- **E2.** Dinheiro: `precoEstimado` e `precoUnitario` → `precoUnitarioCentavos` (inteiro); serviços ganham `quantidade`.
-- **E3.** Diagnóstico: hoje `execucao.diagnosticar` já traz serviços e peças e conclui na hora. Pelo contrato, o comando só abre o diagnóstico, e o mecânico registra serviços e peças por HTTP na Execução, que então responde `diagnostico-concluido` com os preços do catálogo. [a confirmar com a Aléxia]
-- **E4.** Execução: hoje `execucao.executar` reserva e passa direto de `AGUARDANDO` a `CONCLUIDA`, respondendo `execucao.finalizada`, sem pivô. Pelo contrato, ele responde `pecas-reservadas`; `reparo-iniciado` e `finalizada` saem quando o mecânico muda o status pelo `PATCH /execucao/:osId/:execucaoId/status` que já existe.
-- **E5.** Payloads de `executar` e `liberar-pecas` passam a levar só `osId` (e `diagnosticoId`); a Execução lê peças e reservas do próprio banco.
-- **E6.** Faltam: `execucao.cancelar-diagnostico` e as respostas `*-falhou` para payload inválido.
+- **E2.** Diagnóstico: hoje `execucao.diagnosticar` recebe serviços e peças e conclui na hora. Pelo contrato, ele abre o diagnóstico em `EM_DIAGNOSTICO` e responde `diagnostico-iniciado`; o mecânico conclui por HTTP (os status `EM_DIAGNOSTICO` e `DIAGNOSTICO_CONCLUIDO` já existem), e só então sai `diagnostico-concluido`. Serviços e peças passam a ser lançados na OS.
+- **E3.** Execução: hoje `execucao.executar` reserva e passa direto de `AGUARDANDO` a `CONCLUIDA`, respondendo `execucao.finalizada`, sem pivô. Pelo contrato, ele responde `pecas-reservadas`; `reparo-iniciado` e `finalizada` saem quando o mecânico muda o status pelo `PATCH /execucao/:osId/:execucaoId/status`, que já existe.
+- **E4.** Faltam `execucao.cancelar-diagnostico`, `diagnostico-iniciado` e as respostas `*-falhou` para payload inválido.
+- O payload de `executar` e `liberar-pecas` (`osId`, `mecanicoId`, `pecas`) já está como o código faz.
 
 ### OS Service (papel A)
 
-- Tudo da saga é novo (KAN-95 a KAN-97). Status novos `aguardando_pagamento` e `cancelada` (migration append-only). O módulo `aprovacao` sai para o Billing.
+- O OS Service está pronto na branch `develop` do repositório do Guilherme, com coreografia e RabbitMQ. O que muda para seguir este contrato está em [`18-fase4-mudancas-os-service.md`](./18-fase4-mudancas-os-service.md): comandos em vez de eventos, adapter SQS, centavos, status `aguardando_pagamento` e cancelamento bloqueado depois do pivô.
+
+### Monolito (`app-oficina`)
+
+- **M1.** A API de clientes não devolve o e-mail, e o Billing precisa dele para mandar o orçamento. Sugestão: o monolito passa a devolver `email` em `GET /clientes/:id`, e o OS Service o copia ao abrir a OS. [a confirmar]
 
 ### Plataforma (papel D)
 
 - KAN-88 cria as filas da seção 3, com DLQ e `maxReceiveCount`, e decide se a fila de comandos do OS Service é necessária.
+- KAN-89: o Postgres do Billing como banco separado, com usuário próprio, na instância RDS que já existe (mais barato; atende "nenhum serviço acessa o banco do outro" com credenciais separadas). [a confirmar]
 
 ## 13. Pendências de decisão (para o PR)
 
 1. SQS Standard ou FIFO (seção 3; ADR-004 assume Standard).
 2. Fila de comandos do OS Service: criar ou não.
-3. Diagnóstico registrado por HTTP na Execução (E3) ou dados já no comando.
-4. Pivô: confirmar que é `reparo-iniciado` e não `pecas-reservadas`.
-5. Resposta `*-falhou` compensa a saga ou trava para intervenção.
-6. Quem manda o link de pagamento ao cliente (B3).
-7. Lado que muda nas rotas (B1).
-8. Valores dos prazos (seção 9).
-9. Dono dos itens e do catálogo: o OS Service com o monolito (como no código do Guilherme) ou a Execução (como no épico e no código da Aléxia).
-10. De onde vem o e-mail do cliente para `billing.gerar-orcamento`.
-11. Insumo (`SUPPLY` no OS Service): vira `PECA` no orçamento ou o Billing ganha um tipo novo.
-12. Onde ficam o OS Service e este contrato: no repositório do Guilherme ou na organização do grupo.
+3. Pivô: confirmar que é `reparo-iniciado` e não `pecas-reservadas`.
+4. Resposta `*-falhou` compensa a saga ou trava para intervenção.
+5. Quem manda o link de pagamento ao cliente (B3).
+6. Lado que muda nas rotas (B1).
+7. Valores dos prazos (seção 9).
+8. Insumo vira `PECA` no orçamento ou o Billing ganha um tipo `INSUMO`.
+9. E-mail do cliente vindo do monolito (M1).
+10. Onde fica o OS Service: no repositório do Guilherme ou na organização do grupo (`soat-architecture` e o ruleset do KAN-85 precisam chegar nele).

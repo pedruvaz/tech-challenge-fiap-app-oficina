@@ -33,14 +33,14 @@ O mapa `reactions` continua sendo o coração; muda o que cada reação faz: em 
 | Hoje (evento) | Pelo contrato (resposta recebida) | O orquestrador então envia |
 | ------------- | --------------------------------- | -------------------------- |
 | publica `service-order.opened` | — (abertura via HTTP) | `execucao.diagnosticar` |
-| `diagnosis.started` | sai (a Execução não publica) | — |
-| `diagnosis.completed` | `execucao.diagnostico-concluido` | `billing.gerar-orcamento` (substitui `service-order.quote-requested`) |
+| `diagnosis.started` | `execucao.diagnostico-iniciado` | — (OS `em_diagnostico`, como hoje) |
+| `diagnosis.completed` | `execucao.diagnostico-concluido` | trava os itens e envia `billing.gerar-orcamento` com os itens da OS (substitui `service-order.quote-requested`) |
 | `quote.sent` | `billing.orcamento-gerado` | — (começa o prazo de aprovação) |
 | `quote.approved` | `billing.orcamento-aprovado` | `billing.cobrar` |
 | — | `billing.cobranca-criada` (novo) | — (começa o prazo de pagamento) |
 | `quote.rejected` | `billing.orcamento-recusado` | — (OS `rejeitada`) |
 | `quote.failed` | `billing.orcamento-falhou`, `billing.cobranca-falhou` | compensações |
-| `payment.confirmed` | `billing.pagamento-confirmado` | `execucao.executar` (substitui `stock.reservation-requested`) |
+| `payment.confirmed` | `billing.pagamento-confirmado` | `execucao.executar` com as peças e insumos da OS (substitui `stock.reservation-requested`, que hoje sai no diagnóstico) |
 | `payment.failed` | `billing.pagamento-recusado` | **nada**: o cliente tenta de novo até o prazo (hoje cancela) |
 | — | `execucao.pecas-reservadas`, `execucao.reserva-falhou` (novos) | — ou compensações |
 | — | `execucao.reparo-iniciado` (novo, pivô) | — |
@@ -51,7 +51,7 @@ O mapa `reactions` continua sendo o coração; muda o que cada reação faz: em 
 Passos da saga (`saga_step`), em migration nova (append-only):
 
 - Hoje: `awaiting_diagnosis, in_diagnosis, awaiting_quote, awaiting_customer, awaiting_payment, in_execution, completed, compensated`.
-- Proposta: `awaiting_diagnosis, awaiting_quote, awaiting_customer, awaiting_charge, awaiting_payment, awaiting_reservation, awaiting_repair_start, in_execution, compensating, completed, compensated, stuck`.
+- Proposta: `awaiting_diagnosis, in_diagnosis, awaiting_quote, awaiting_customer, awaiting_charge, awaiting_payment, awaiting_reservation, awaiting_repair_start, in_execution, compensating, completed, compensated, stuck` (os passos de hoje continuam; entram os que faltam).
 - Para compensar uma por vez: guardar na saga a lista do que já foi feito (orçamento gerado, cobrado, pago, peças reservadas). O `stock_reserved` que já existe é o começo disso.
 - Tabela de transições (`saga_transicao` no KAN-96): cada mudança de passo com o motivo e o tipo da mensagem que a causou. Hoje só existe o histórico de status da OS.
 
@@ -60,20 +60,26 @@ Passos da saga (`saga_step`), em migration nova (append-only):
 - **Status novo `AWAITING_PAYMENT` (`aguardando_pagamento`).** Hoje a OS fica em `aguardando_aprovacao` durante o pagamento.
 - **Cancelamento depois do pivô:** responder 409 `SAGA_APOS_PIVO`. Hoje `IN_EXECUTION` é cancelável, com estorno.
 - **Pagamento recusado não cancela** (ver tabela acima).
-- **Estoque:** a reserva acontece no `execucao.executar`, depois do pagamento, e não no fim do diagnóstico.
+- **Estoque:** a reserva acontece no `execucao.executar`, depois do pagamento, e não no fim do diagnóstico. Os itens continuam sendo lançados na OS pelo mecânico, com catálogo e preço do monolito, como hoje.
 
 ## 5. Formato das mensagens
 
 - Envelope do template, igual ao do Billing e da Execução. `sagaId` = id da OS serve (uma saga por OS).
 - Dinheiro em **centavos inteiros** (`precoUnitarioCentavos`): usar `Money.cents`, não `toString()`.
-- Tipos de item: `SERVICO` e `PECA`, como o Billing aceita. `SUPPLY` (insumo) precisa de decisão (seção 6).
-- `billing.gerar-orcamento` exige `cliente.nome` e `cliente.email`. Hoje o OS manda `customer.document` e não tem o e-mail.
+- Tipos de item no orçamento: `SERVICE` vira `SERVICO`; `PART` e `SUPPLY` viram `PECA` [a confirmar]. `referenciaId` e `pecaId` são o `catalogItemId` em `string`.
+- `billing.gerar-orcamento` exige `cliente.nome` e `cliente.email`. Hoje o OS manda `customer.document` e não tem o e-mail: a sugestão é o monolito devolver o e-mail em `GET /clientes/:id` e o OS copiá-lo ao abrir a OS (contrato, 12, M1).
 - Prazos: o contrato usa `SAGA_PRAZO_APROVACAO_MIN`, `SAGA_PRAZO_PAGAMENTO_MIN`, `SAGA_VERIFICACAO_PRAZOS_SEG`; o código usa `SAGA_*_TIMEOUT_MS`. Tanto faz qual fica, desde que seja um só.
 
-## 6. Decisões que o grupo ainda precisa tomar
+## 6. O que fica decidido e o que falta
 
-1. **Dono dos itens e do catálogo.** No código do Guilherme, o mecânico lança serviços e peças na OS, com o catálogo e os preços vindo do monolito. No épico (KAN-90, KAN-95) e na Execução da Aléxia, catálogo e diagnóstico são da Execução. Escolher um dos dois muda o `execucao.diagnosticar` e o `diagnostico-concluido`.
-2. **Monolito no ar.** O OS Service ainda depende do monolito (usuários, clientes, veículos, login). Dá para manter como está e explicar no PDF, mas aí são 4 serviços rodando.
-3. **E-mail do cliente** para o Billing: o OS busca e manda, ou o Billing busca.
-4. **Insumo (`SUPPLY`):** vira `PECA` no orçamento ou o Billing ganha um tipo novo.
-5. **Onde fica o OS Service:** no repositório do Guilherme (fora da organização do grupo, sem o ruleset do KAN-85 e sem acesso do `soat-architecture`) ou movido para `pedruvaz/`. Isso também decide onde entram o ADR e o contrato.
+Decidido em 14/12, para aproveitar o código existente:
+
+- **Itens e catálogo:** continuam como o OS Service já faz. O mecânico lança serviços, peças e insumos na OS; catálogo e preço vêm do monolito.
+- **Monolito:** continua no ar para cadastros, login e catálogo. Precisa estar explicado no PDF.
+- **Estoque:** é da Execução, que já reserva e libera peças.
+
+Ainda falta decidir:
+
+1. **E-mail do cliente** para o Billing (contrato, 12, M1).
+2. **Insumo** no orçamento: `PECA` ou um tipo novo no Billing.
+3. **Onde fica o OS Service:** no repositório do Guilherme (fora da organização do grupo, sem o ruleset do KAN-85 e sem o acesso do `soat-architecture`) ou em `pedruvaz/`.

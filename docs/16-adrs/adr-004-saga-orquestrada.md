@@ -27,7 +27,7 @@ Forças em jogo:
 - **Parte do grupo não tem experiência com AWS.** Quanto menos lógica de coordenação cada participante carregar, menor o risco de integração.
 - **O vídeo precisa mostrar a saga e a compensação com estorno** e o rastreio no New Relic (KAN-91, KAN-94). Ter um lugar só onde o estado da saga é visível ajuda muito a demonstrar.
 
-Já existe um OS Service com saga coreografada e RabbitMQ, na branch `develop` do repositório do Guilherme (PRs de 01 a 04/12). Em 12/12 a escolha foi manter a orquestração com SQS, adaptando esse código em vez de descartá-lo. O que muda nele está em [`docs/18-fase4-mudancas-os-service.md`](../18-fase4-mudancas-os-service.md).
+Já existe um OS Service com saga coreografada e RabbitMQ, na branch `develop` do repositório do Guilherme (PRs de 01 a 04/12). Em 12/12 a escolha foi manter a orquestração com SQS, adaptando esse código em vez de descartá-lo. Em 14/12 o contrato foi revisado para aproveitar o máximo do que os três serviços já fazem: itens da OS e catálogo como o OS Service já trata (com o monolito), estoque com a Execução. O que muda nele está em [`docs/18-fase4-mudancas-os-service.md`](../18-fase4-mudancas-os-service.md).
 
 ## Decisão
 
@@ -40,6 +40,7 @@ Já existe um OS Service com saga coreografada e RabbitMQ, na branch `develop` d
 7. **Compensação em ordem inversa, uma por vez**, esperando a resposta de cada uma antes da próxima. Toda compensação é idempotente e trata "não há o que desfazer" como sucesso.
 8. **Prazos controlados pelo orquestrador** (aprovação e pagamento), por um job que varre sagas vencidas (`SAGA_PRAZO_APROVACAO_MIN`, `SAGA_PRAZO_PAGAMENTO_MIN`, `SAGA_VERIFICACAO_PRAZOS_SEG`).
 9. **Falha que não se resolve sozinha para a saga em `TRAVADA`** e gera alerta no New Relic, em vez de tentar para sempre ou descartar.
+10. **Fronteiras de dados aproveitam o código existente:** o monolito (`app-oficina`) continua dono de cadastros, login e catálogo; o OS Service é dono da OS e dos itens lançados pelo mecânico; a Execução é dona do estoque, das reservas, do andamento do diagnóstico e da fila; o Billing, do orçamento e do pagamento. O mensageiro (SQS) é trocado só no adapter, porque os três serviços usam a mesma porta de mensageria do `service-template`.
 
 Os passos, os nomes das mensagens, os payloads e as regras de cada falha estão no contrato [`docs/17-fase4-contrato-mensagens.md`](../17-fase4-contrato-mensagens.md), que é parte desta decisão.
 
@@ -125,6 +126,7 @@ Essa opção chegou a ser implementada no OS Service (coreografia com RabbitMQ).
 - O OS Service concentra a lógica mais difícil da fase (KAN-96, KAN-97, KAN-98). Se atrasar, a integração inteira atrasa.
 - Consistência eventual: durante a saga, a OS pode mostrar `aguardando_pagamento` enquanto o Billing já recebeu o webhook. As telas e o Swagger precisam deixar isso claro.
 - Mudar um passo do fluxo exige mudar o contrato, o orquestrador e o participante, com versão de mensagem.
+- O monolito continua no ar como quarto componente (cadastros, login e catálogo). O enunciado pede no mínimo três microsserviços, então é permitido, mas o PDF precisa explicar por que ele ficou.
 - `TRAVADA` precisa de intervenção humana (reprocessar a DLQ ou estornar pelo painel do Mercado Pago). Não há automação para isso nesta fase.
 
 ### O que revisitar
