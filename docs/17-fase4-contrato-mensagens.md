@@ -282,7 +282,7 @@ Hoje o Billing expõe `/aprovacao/*` e `POST /webhooks/mercado-pago`. Ver 12, B1
 ### Plataforma (papel D)
 
 - KAN-88 cria as filas da seção 3, com DLQ e `maxReceiveCount`, e decide se a fila de comandos do OS Service é necessária.
-- KAN-89: o Postgres do Billing como banco separado, com usuário próprio, na instância RDS que já existe (mais barato; atende "nenhum serviço acessa o banco do outro" com credenciais separadas). [a confirmar]
+- KAN-89 (decidido em 14/12): o Postgres do Billing é um banco separado, com usuário e segredo próprios, na instância RDS que já existe. Justificativa para o PDF: o enunciado pede banco próprio por serviço e que nenhum serviço acesse o banco de outro; o Billing tem banco lógico, credenciais e migrations só dele, e o usuário do OS Service não tem permissão nesse banco. A instância compartilhada é uma decisão de custo, como a RDS sem Multi-AZ da RFC-002; em produção cada serviço teria a sua.
 
 ## 13. Pendências de decisão (para o PR)
 
